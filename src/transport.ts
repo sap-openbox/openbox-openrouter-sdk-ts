@@ -13,6 +13,8 @@
  * crashing on transient network faults.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { OpenBoxClient } from '@openbox-ai/openbox-sdk-ts/client';
 import { OpenBoxConfig } from '@openbox-ai/openbox-sdk-ts/config';
 
@@ -20,6 +22,7 @@ import { OpenBoxConfig } from '@openbox-ai/openbox-sdk-ts/config';
 const pkg = require('../package.json') as { version: string };
 
 const OPENBOX_TIMEOUT_MS = 35_000;
+const TRACE_HEADER = 'X-OpenBox-Trace-Id';
 
 export type AgentIdentityMethod = 'openbox_did' | 'okta_ai_agent' | 'keycloak_workload';
 
@@ -160,6 +163,8 @@ const APPROVAL_PATH = '/api/v1/governance/approval';
 export class FetchTransport implements OpenBoxTransport {
   private readonly credentials: OpenBoxCredentials;
   private readonly client: OpenBoxClient;
+  /** Per-request options, for `fetchImpl`: the base client has no way to pass them. */
+  private readonly current = new AsyncLocalStorage<OpenBoxRequestOptions>();
 
   constructor(credentials: OpenBoxCredentials, options: { timeoutMs?: number } = {}) {
     this.credentials = credentials;
@@ -193,7 +198,10 @@ export class FetchTransport implements OpenBoxTransport {
       // Keycloak token exchange included — so the fetch patch in
       // span_processor can skip it without a URL-prefix match.
       fetchImpl: (input, init) =>
-        globalThis.fetch(input, { ...init, [OPENBOX_INTERNAL_REQUEST]: true } as RequestInit),
+        globalThis.fetch(input, {
+          ...this.withRequestOptions(input, init),
+          [OPENBOX_INTERNAL_REQUEST]: true,
+        } as RequestInit),
       logger: {
         info: () => {},
         warn: () => {},
@@ -207,6 +215,34 @@ export class FetchTransport implements OpenBoxTransport {
   }
 
   async request<T = unknown>(options: OpenBoxRequestOptions): Promise<T> {
+    return this.current.run(options, () => this.send<T>(options));
+  }
+
+  /**
+   * Add the caller's trace id and timeout to a governance request. Identity
+   * bootstrap and token requests are left alone: they are not this call, and
+   * the token endpoint is not Core.
+   */
+  private withRequestOptions(
+    input: Parameters<typeof fetch>[0],
+    init: RequestInit | undefined,
+  ): RequestInit | undefined {
+    const options = this.current.getStore();
+    const url = String(input);
+    if (options == null || !url.startsWith(`${this.baseUrl}/api/`)) return init;
+    if (!/\/governance\/(evaluate|approval)$/.test(url)) return init;
+    const next: RequestInit = { ...init };
+    if (options.traceId) {
+      next.headers = { ...(init?.headers as Record<string, string>), [TRACE_HEADER]: options.traceId };
+    }
+    if (options.timeoutMs != null) {
+      const timeout = AbortSignal.timeout(options.timeoutMs);
+      next.signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    }
+    return next;
+  }
+
+  private async send<T>(options: OpenBoxRequestOptions): Promise<T> {
     if (options.path === EVALUATE_PATH) {
       const result = await this.hard(() => this.client.evaluate((options.body ?? {}) as never));
       // Only the client's own outage fallback is soft. It carries no body;
@@ -233,8 +269,8 @@ export class FetchTransport implements OpenBoxTransport {
   /**
    * Run one client call. With `fail_open`, the base client throws only for
    * what must never fail open — auth/signing rejections, identity bootstrap
-   * or workload token failures, v3 contract errors — so anything it throws is
-   * hard.
+   * or workload token failures, contract errors, refusals — so anything it
+   * throws is hard. It says what went wrong, so its message is kept as is.
    */
   private async hard<R>(call: () => Promise<R>): Promise<R> {
     try {
@@ -245,7 +281,7 @@ export class FetchTransport implements OpenBoxTransport {
       const status =
         (err as { httpStatus?: number | null }).httpStatus ?? (named ? Number(named[1]) : 0);
       throw new GovernanceAuthError(
-        `OpenBox governance auth failed: ${err instanceof Error ? err.message : String(err)}`,
+        `OpenBox governance request failed: ${err instanceof Error ? err.message : String(err)}`,
         status,
         err,
       );

@@ -2,9 +2,9 @@ import type { OpenBoxOpenRouterMiddleware } from './middleware';
 import type { Turn } from './hooks';
 import {
   GovernanceHaltError,
+  approvalDecision,
   formatActivityRejectedMessage,
   patchFrom,
-  verdictFromString,
   withPatchHint,
 } from './verdict';
 
@@ -48,20 +48,9 @@ export async function pollApprovalOrHalt(
       );
     }
 
-    // A response body with no arm/verdict/action field at all means Core
-    // hasn't recorded a human decision yet (still pending) — NOT "allow".
-    // verdictFromString(undefined) defaults to 'allow' (the correct default
-    // for the initial governance-evaluate response, where an unset field
-    // means "no restriction stated"), but reusing that default here would
-    // resolve the poll loop on its very first tick, before anyone approved
-    // anything. Only interpret a verdict once Core actually sent one.
-    const rawVerdict = response.arm ?? response.verdict ?? response.action;
-    if (typeof rawVerdict !== 'string' || rawVerdict.trim() === '') {
-      await sleep(mw._config.hitl.pollIntervalMs);
-      continue;
-    }
-
-    const verdict = verdictFromString(rawVerdict);
+    // No decision, or one this SDK does not know, is still pending — never
+    // "allow". See `approvalDecision`.
+    const verdict = approvalDecision(response);
 
     if (verdict === 'allow') return;
     if (verdict === 'block' || verdict === 'halt') {

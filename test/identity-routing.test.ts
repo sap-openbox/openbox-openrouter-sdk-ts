@@ -193,6 +193,23 @@ describe('FetchTransport identity routing', () => {
       expect(calls.every((c) => c.init[OPENBOX_INTERNAL_REQUEST] === true)).toBe(true);
     });
 
+    it('puts the trace id on governance requests only', async () => {
+      const calls = stubFetch(routes());
+      const t = new FetchTransport({ openboxUrl: CORE, apiKey: API_KEY, workloadPrivateKey: PEM });
+
+      await t.request({
+        method: 'POST',
+        path: '/api/v1/governance/evaluate',
+        body: { workflow_id: 'w' },
+        traceId: 'trace-1',
+      });
+
+      const traced = calls.map(
+        (c) => (c.init.headers as Record<string, string>)['X-OpenBox-Trace-Id'],
+      );
+      expect(traced).toEqual([undefined, undefined, 'trace-1']);
+    });
+
     it('hard-fails when Keycloak rejects the assertion', async () => {
       stubFetch({ ...routes(), [tokenEndpoint]: () => json({ error: 'invalid_client' }, 401) });
       const t = new FetchTransport({ openboxUrl: CORE, apiKey: API_KEY, workloadPrivateKey: PEM });

@@ -455,8 +455,12 @@ export async function fetchGenerationRecord(
       if (opts.markInternal) init = opts.markInternal(init);
 
       const response = await fetch(url, init as RequestInit);
-      if (response.status === 404) continue; // not written yet — look again
-      if (!response.ok) return null;
+      if (!response.ok) {
+        // An unread body holds its connection until garbage collection.
+        await response.body?.cancel();
+        if (response.status === 404) continue; // not written yet — look again
+        return null;
+      }
       const body = (await response.json()) as unknown;
       return normalizeGenerationRecord(generationId, body, requested, requestedModel, residency);
     } catch {
@@ -476,9 +480,15 @@ export async function fetchGenerationRecord(
  * than sent — an absent field and a field asserted to be null are different
  * claims, and only one of them is honest when OpenRouter did not tell us.
  */
-export function provenanceAttributes(p: RoutingProvenance): Record<string, unknown> {
+export function provenanceAttributes(
+  p: RoutingProvenance,
+  source: 'record' | 'response' = 'record',
+): Record<string, unknown> {
   const attrs: Record<string, unknown> = {
     'gen_ai.generation.id': p.generationId,
+    // Region (and, on the Responses API, provider) are only in the record.
+    // Without this a policy cannot tell "honored" from "not known".
+    'openbox.provenance.source': source,
   };
   const put = (key: string, value: unknown) => {
     if (value != null) attrs[key] = value;

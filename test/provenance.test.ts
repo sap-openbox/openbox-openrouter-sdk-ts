@@ -130,7 +130,7 @@ describe('attested attributes', () => {
 
   it('omits what OpenRouter did not tell us rather than asserting null', () => {
     const attrs = provenanceAttributes(normalizeGenerationRecord('gen-3', { data: {} }, null));
-    expect(Object.keys(attrs)).toEqual(['gen_ai.generation.id']);
+    expect(Object.keys(attrs)).toEqual(['gen_ai.generation.id', 'openbox.provenance.source']);
   });
 
   function raw() {
@@ -410,6 +410,16 @@ describe('looking up a late generation record', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   }, 30_000);
 
+  it.each([404, 500])('releases the connection after a %i', async (status) => {
+    const cancelled: unknown[] = [];
+    vi.stubGlobal('fetch', async () => {
+      const body = new ReadableStream({ cancel: (reason) => void cancelled.push(reason) });
+      return new Response(body, { status });
+    });
+    await fetchGenerationRecord('gen-x', null, { apiKey: 'k', backoffMs: [1], budgetMs: 200 }, null);
+    expect(cancelled.length).toBe(status === 404 ? 2 : 1);
+  });
+
   it('gives up when the budget runs out', async () => {
     const fetchMock = lateRecord(1_000);
     const started = Date.now();
@@ -421,6 +431,12 @@ describe('looking up a late generation record', () => {
 });
 
 describe('provenance from the response when the record is late', () => {
+  it('says which of the two it was built from', () => {
+    const p = recordFromResponse('gen-x', { id: 'gen-x', model: 'openai/gpt-4o' }, null)!;
+    expect(provenanceAttributes(p, 'response')['openbox.provenance.source']).toBe('response');
+    expect(provenanceAttributes(p)['openbox.provenance.source']).toBe('record');
+  });
+
   it('reads a chat-completions reply', () => {
     const p = recordFromResponse(
       'gen-chat',

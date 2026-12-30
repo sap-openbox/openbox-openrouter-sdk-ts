@@ -295,6 +295,7 @@ What lands on each model call:
 | `openbox.residency.require_own_key` · `…own_key_honored` | whether your own provider key was required, and whether it was used |
 | `gen_ai.response.model` · `openbox.model.requested` · `openbox.model.honored` | the model that ran, the model asked for, and whether they match |
 | `gen_ai.generation.id` | OpenRouter's receipt number, so any claim can be re-checked at source |
+| `openbox.provenance.source` | `record` when it comes from OpenRouter's own generation record, `response` when that record was late and only the model response was available. Region, and often the provider, are then unknown, so the `…honored` attributes that need them are absent. A policy that must not let that pass should check for `response` |
 
 ### Where the data was processed
 

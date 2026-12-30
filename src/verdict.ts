@@ -5,6 +5,8 @@
  * `GovernanceBlockedError` additionally covers hook-level (span) blocks.
  */
 
+import { ApprovalResult } from '@openbox-ai/openbox-sdk-ts';
+
 import { GovernancePatch, GovernanceVerdictResponse, VerdictArm } from './types';
 
 export class GovernanceHaltError extends Error {
@@ -179,6 +181,22 @@ export function enforceVerdict(
   }
 
   return { requiresHitl: false };
+}
+
+/**
+ * The decision an approval poll carries, or null while there is none.
+ *
+ * Strict where `verdictFromString` is lenient: that one reads an absent or
+ * unknown verdict as `allow`, which is right for an evaluate response and
+ * would approve a held call here. The base SDK owns the vocabulary.
+ */
+export function approvalDecision(response: {
+  arm?: unknown;
+  verdict?: unknown;
+  action?: unknown;
+}): VerdictArm | null {
+  const verdict = response.arm ?? response.verdict ?? response.action;
+  return ApprovalResult.fromDict({ verdict }).verdict;
 }
 
 export function verdictFromString(value: unknown): VerdictArm {

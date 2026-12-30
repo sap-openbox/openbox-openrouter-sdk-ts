@@ -42,7 +42,7 @@ import { safeString } from './error-info';
 import { GovernanceClient, OnApiError } from './client';
 import type { HITLConfig, Logger } from './config';
 import { rfc3339Now, stableSpanId, GovernanceVerdictResponse } from './types';
-import { GovernanceBlockedError, GovernanceHaltError, formatActivityRejectedMessage, verdictFromString } from './verdict';
+import { GovernanceBlockedError, GovernanceHaltError, approvalDecision, formatActivityRejectedMessage, verdictFromString } from './verdict';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => _st(resolve, ms));
@@ -603,17 +603,9 @@ async function pollHookApproval(
       );
     }
 
-    // No arm/verdict/action field at all means still pending (no human
-    // decision recorded yet) — not "allow". See hitl.ts's pollApprovalOrHalt
-    // for the full explanation; this is the hook-level (fetch/db span) twin
-    // of that same poll loop and had the identical bug.
-    const rawVerdict = response.arm ?? response.verdict ?? response.action;
-    if (typeof rawVerdict !== 'string' || rawVerdict.trim() === '') {
-      await sleep(hitl.pollIntervalMs);
-      continue;
-    }
-
-    const verdict = verdictFromString(rawVerdict);
+    // The hook-level (fetch/db span) twin of hitl.ts's pollApprovalOrHalt: no
+    // known decision is still pending, never "allow".
+    const verdict = approvalDecision(response);
 
     if (verdict === 'allow') return;
     if (verdict === 'block' || verdict === 'halt') {
@@ -1508,7 +1500,7 @@ export function beginRoutingAttestation(
       start_time: nowNs,
       end_time: nowNs,
       duration_ns: record.latencyMs != null ? record.latencyMs * 1_000_000 : null,
-      attributes: provenanceAttributes(record),
+      attributes: provenanceAttributes(record, fromRecord != null ? 'record' : 'response'),
       status: { code: 'OK', description: null },
       events: [],
       hook_type: 'llm_provenance',
