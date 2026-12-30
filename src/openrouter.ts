@@ -886,11 +886,30 @@ export function createOpenBoxGovernance(
    */
   function refuseIfHalted(run: RunState): void {
     if (run.haltError == null) return;
-    if (run.abortActivityId == null) {
-      run.abortActivityId = hexId(32);
-      abortActivity(run.abortActivityId, run.haltError.message);
-    }
+    armHaltAbort(run, run.haltError);
     throw run.haltError;
+  }
+
+  function armHaltAbort(run: RunState, halt: Error): void {
+    if (run.abortActivityId != null) return;
+    run.abortActivityId = hexId(32);
+    abortActivity(run.abortActivityId, halt.message);
+  }
+
+  /**
+   * Refuse a tool call from `PreToolUse`. Always the hook's own `block`, never
+   * a throw: the engine logs an error thrown by a handler and then runs the
+   * tool anyway, so a rejected approval or a halt that was thrown here did not
+   * stop anything.
+   *
+   * A halt also has to end the run. It is recorded, and the abort is armed here
+   * rather than in `endOfToolRound`, because the engine fires no `PostToolUse`
+   * for a blocked call.
+   */
+  function refuseToolCall(run: RunState, err: unknown): PreToolUseResult {
+    noteHalt(run, err);
+    if (run.haltError != null) armHaltAbort(run, run.haltError);
+    return { block: (err instanceof Error && err.message) || String(err) };
   }
 
   /**
@@ -1406,9 +1425,8 @@ export function createOpenBoxGovernance(
       ],
 
       // A tool round is always followed by another model call, so this is the
-      // pre-screen point for turn N+1 (see the module header). Throwing here
-      // aborts the run — the manager is constructed with
-      // `throwOnHandlerError`, so a governance block is not swallowed.
+      // pre-screen point for turn N+1 (see the module header). A refusal must
+      // be returned as `block`, never thrown (see `refuseToolCall`).
       PreToolUse: [
         {
           handler: async (payload: PreToolUsePayload): Promise<PreToolUseResult | void> => {
@@ -1434,7 +1452,7 @@ export function createOpenBoxGovernance(
             if (run.wrappedToolNames.has(payload.toolName)) return;
             // Same reason as the wrapped path: a halted run asks no further
             // questions of Core.
-            if (run.haltError != null) throw run.haltError;
+            if (run.haltError != null) return refuseToolCall(run, run.haltError);
             // `skipToolTypes` was honored by `wrapToolCall` but not here, so a
             // tool the caller explicitly excluded still produced events as
             // soon as it took the hook path.
@@ -1443,14 +1461,21 @@ export function createOpenBoxGovernance(
             const activityId = pushToolStart(run, payload.toolName);
             if (!mw._config.sendToolStartEvent) return;
 
-            const response = await evaluate(
-              mw,
-              buildEvent(mw, run.turn, 'ToolStarted', activityId, payload.toolName, {
-                activity_input: [safeSerialize(payload.toolInput)],
-                tool_name: payload.toolName,
-                tool_type: mw._config.toolTypeMap[payload.toolName],
-              }),
-            );
+            let response: Awaited<ReturnType<typeof evaluate>>;
+            try {
+              response = await evaluate(
+                mw,
+                buildEvent(mw, run.turn, 'ToolStarted', activityId, payload.toolName, {
+                  activity_input: [safeSerialize(payload.toolInput)],
+                  tool_name: payload.toolName,
+                  tool_type: mw._config.toolTypeMap[payload.toolName],
+                }),
+              );
+            } catch (err) {
+              // `onApiError` has already let through what it is configured to
+              // let through, so what is left means the call was not checked.
+              return refuseToolCall(run, err);
+            }
             if (response == null) return;
 
             try {
@@ -1475,12 +1500,9 @@ export function createOpenBoxGovernance(
                   err,
                 );
               }
-              // `block` is the hook's own short-circuit: returning it lets the
-              // engine feed the denial back to the model (which can then
-              // change course) instead of tearing the whole run down, which
-              // is what an unwrapped tool deserves. A halt still throws.
-              if (err instanceof GovernanceHaltError) throw err;
-              return { block: err instanceof Error ? err.message : String(err) };
+              // The denial goes back to the model, which can then change course
+              // instead of the whole run being torn down. A halt ends the run too.
+              return refuseToolCall(run, err);
             }
           },
         },
